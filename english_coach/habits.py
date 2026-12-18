@@ -78,6 +78,13 @@ def append_habit_evidence(vault, name: str, pairs, day_label: str) -> None:
     write_note(path, fm, "\n".join(lines))
 
 
+def apply_habit_notes(vault, analysis, introduced, day_label: str) -> None:
+    """Create a note for each new habit and append today's sighting to every habit."""
+    for x in analysis.habits:
+        ensure_habit_note(vault, x.habit, right=x.right, why=x.why, seen=introduced)
+        append_habit_evidence(vault, x.habit, [(x.before, x.after)], day_label)
+
+
 def read_habits(vault) -> list[HabitInfo]:
     folder = Path(vault) / FOLDER
     if not folder.is_dir():

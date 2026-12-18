@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 from english_coach.fix_markup import parse_fix, render_fix, text_key
-from english_coach.models import Analysis, Window
+from english_coach.models import Analysis, HabitDigest, Window
 from english_coach.window import note_basename
 from english_coach.frontmatter import write_note
 
@@ -30,8 +30,55 @@ def _cell(text: str) -> str:
     return str(text).replace("|", "\\|")
 
 
-def render_daily_body(analysis: Analysis) -> str:
+_SOFTER_MOVES = {"thing-not-person": "Talk about the thing, not the person",
+                 "hedge": "Sound less certain",
+                 "question-not-demand": "Ask instead of telling"}
+
+
+def _habit_fix(h) -> str:
+    return render_fix(h.before, h.after)
+
+
+def _render_habits(analysis: Analysis, digest: HabitDigest | None) -> list[str]:
+    lines = ["## Habits"]
+    if digest is None:
+        lines += [f"- {_link(h.habit)} — {_habit_fix(h)}" for h in analysis.habits]
+    else:
+        for h in digest.new:
+            why = f" — {h.why}" if h.why else ""
+            lines.append(f"- **New:** {_link(h.habit)} — {_habit_fix(h)}{why}")
+        for h, last in digest.came_back:
+            since = f" (last seen {last.isoformat()})" if last else ""
+            lines.append(f"- **Came back:** {_link(h.habit)} — {_habit_fix(h)}{since}")
+        for h, n in digest.still:
+            lines.append(f"- **Still here:** {_link(h.habit)} — {_habit_fix(h)} "
+                         f"({n}× in the last 7 days)")
+        if digest.beaten:
+            names = ", ".join(_link(n) for n in digest.beaten)
+            lines.append(f"- **Beaten:** {names} — not seen for 30 days")
+    if len(lines) == 1:
+        lines.append("(none this time)")
+    lines.append("")
+    return lines
+
+
+def _render_softer(analysis: Analysis) -> list[str]:
+    lines = ["## Softer version"]
+    sv = analysis.softer
+    if sv:
+        lines.append(f'- "{sv.before}" → **{sv.after}**')
+        label = _SOFTER_MOVES.get(sv.move, sv.move)
+        lines.append(f"  _{label}." + (f" {sv.why}_" if sv.why else "_"))
+    else:
+        lines.append("(none this time)")
+    lines.append("")
+    return lines
+
+
+def render_daily_body(analysis: Analysis, digest: HabitDigest | None = None) -> str:
     lines: list[str] = []
+    lines += _render_habits(analysis, digest)
+    lines += _render_softer(analysis)
 
     lines.append("## Wins")
     if analysis.wins:
@@ -151,7 +198,8 @@ def reformat_daily_body(body: str) -> str:
     return "\n".join(out)
 
 
-def write_daily_note(vault: Path, window: Window, prompt_count: int, analysis: Analysis) -> Path:
+def write_daily_note(vault: Path, window: Window, prompt_count: int, analysis: Analysis,
+                     digest: HabitDigest | None = None) -> Path:
     basename = note_basename(window.days)
     path = Path(vault) / "Daily" / f"{basename}.md"
     frontmatter = {
@@ -161,8 +209,11 @@ def write_daily_note(vault: Path, window: Window, prompt_count: int, analysis: A
         "reused": list(analysis.reused_phrases),
         "constructions_used": list(dict.fromkeys(w.phrase for w in analysis.construction_wins)),
         "constructions_missed": [m.construction for m in analysis.missed_constructions],
+        "habits_seen": list(dict.fromkeys(h.habit for h in analysis.habits)),
+        "softer_move": analysis.softer.move if analysis.softer else None,
+        "focus": analysis.focus_pattern.pattern if analysis.focus_pattern else None,
     }
-    write_note(path, frontmatter, render_daily_body(analysis))
+    write_note(path, frontmatter, render_daily_body(analysis, digest))
     return path
 
 
@@ -420,6 +471,8 @@ def apply_analysis_notes(vault: Path, analysis: Analysis, introduced: _date, day
         append_pattern_examples(vault, r.pattern, [(r.before, r.after)], day_label)
     from english_coach import constructions  # local: constructions imports this module
     constructions.apply_construction_notes(vault, analysis, introduced, day_label)
+    from english_coach import habits  # local: habits imports this module
+    habits.apply_habit_notes(vault, analysis, introduced, day_label)
 
 
 from english_coach.models import PhraseInfo
@@ -493,6 +546,24 @@ _DASHBOARD = """# English Coaching
 Your automated English-coaching vault. The curator keeps a small active set;
 everything else waits in the backlog. Open the graph view to see how days,
 phrases, constructions and patterns connect.
+
+## Habits — active
+
+```dataview
+TABLE right, seen_count, last_seen
+FROM "Habits"
+WHERE status = "active"
+SORT last_seen DESC
+```
+
+## Habits — beaten
+
+```dataview
+TABLE right, seen_count, last_seen
+FROM "Habits"
+WHERE status = "beaten"
+SORT last_seen DESC
+```
 
 ## Currently practicing
 
