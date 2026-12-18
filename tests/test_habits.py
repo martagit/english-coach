@@ -63,3 +63,90 @@ def test_read_habits_lists_notes(tmp_path):
 
 def test_read_habits_without_folder_is_empty(tmp_path):
     assert h.read_habits(tmp_path) == []
+
+
+# --- history, classification and status ----------------------------------------
+
+from datetime import timedelta
+
+from english_coach.frontmatter import write_note
+from english_coach.models import Habit, HabitDigest
+
+TODAY = date(2026, 12, 18)
+
+
+def _daily(vault, day, body="", **fm):
+    write_note(vault / "Daily" / f"{day.isoformat()}.md", {"from": day, "to": day, **fm}, body)
+
+
+def _h(name, before="b"):
+    return Habit(name, "r", "w", before, "a")
+
+
+def test_recent_history_reads_last_seven_days_oldest_first(tmp_path):
+    _daily(tmp_path, TODAY - timedelta(days=9), focus="Too old", softer_move="hedge")
+    _daily(tmp_path, TODAY - timedelta(days=3), focus="Articles", softer_move="hedge")
+    _daily(tmp_path, TODAY - timedelta(days=1), focus="Prepositions", softer_move="thing-not-person")
+    _daily(tmp_path, TODAY, focus="Same day")  # a re-run of today is not history
+    assert h.recent_history(tmp_path, TODAY) == (["Articles", "Prepositions"],
+                                                 ["hedge", "thing-not-person"])
+
+
+def test_recent_history_falls_back_to_focus_heading_for_old_notes(tmp_path):
+    _daily(tmp_path, TODAY - timedelta(days=2),
+           body="## Wins\n- x\n\n## Focus pattern\n**[[Question formation]]** — explain\n")
+    _daily(tmp_path, TODAY - timedelta(days=1), body="## Focus pattern\n(none this time)\n")
+    assert h.recent_history(tmp_path, TODAY) == (["Question formation"], [])
+
+
+def test_recent_history_without_daily_folder(tmp_path):
+    assert h.recent_history(tmp_path, TODAY) == ([], [])
+
+
+def test_classify_new_came_back_still_and_beaten(tmp_path):
+    h.ensure_habit_note(tmp_path, "explain me", right="r", why="w", seen=TODAY)
+    h.ensure_habit_note(tmp_path, "an access", right="r", why="w", seen=TODAY)
+    h.ensure_habit_note(tmp_path, "how to … ?", right="r", why="w", seen=TODAY)
+    h.ensure_habit_note(tmp_path, "possibility to", right="r", why="w", seen=TODAY)
+    _daily(tmp_path, TODAY - timedelta(days=40), habits_seen=["how to … ?"])
+    _daily(tmp_path, TODAY - timedelta(days=30), habits_seen=["possibility to"])  # turns beaten today
+    _daily(tmp_path, TODAY - timedelta(days=2), habits_seen=["explain me"])
+    _daily(tmp_path, TODAY - timedelta(days=1), habits_seen=["explain me", "an access"])
+    h.recompute_habits(tmp_path, TODAY - timedelta(days=1))
+    h._set_status(tmp_path, "how to … ?", "beaten")   # beaten earlier, comes back today
+
+    d = h.classify_habits(tmp_path, [_h("explain me"), _h("how to … ?"), _h("ask to + verb")], TODAY)
+    assert [x.habit for x in d.new] == ["ask to + verb"]
+    assert [(x.habit, last) for x, last in d.came_back] == [("how to … ?", TODAY - timedelta(days=40))]
+    assert [(x.habit, n) for x, n in d.still] == [("explain me", 3)]
+    assert d.beaten == ["possibility to"]
+
+
+def test_classify_with_no_habits_and_no_folder(tmp_path):
+    assert h.classify_habits(tmp_path, [], TODAY) == HabitDigest()
+
+
+def test_recompute_sets_counts_dates_and_status(tmp_path):
+    h.ensure_habit_note(tmp_path, "explain me", right="r", why="w", seen=TODAY)
+    h.ensure_habit_note(tmp_path, "an access", right="r", why="w", seen=TODAY)
+    h.ensure_habit_note(tmp_path, "never seen", right="r", why="w", seen=TODAY - timedelta(days=31))
+    _daily(tmp_path, TODAY - timedelta(days=45), habits_seen=["explain me", "an access"])
+    _daily(tmp_path, TODAY - timedelta(days=5), habits_seen=["explain me"])
+    _daily(tmp_path, TODAY - timedelta(days=4))  # old note without the key
+    h.recompute_habits(tmp_path, TODAY)
+    fm, _ = read_note(tmp_path / "Habits" / "explain me.md")
+    assert (fm["seen_count"], fm["first_seen"], fm["last_seen"], fm["status"]) == (
+        2, TODAY - timedelta(days=45), TODAY - timedelta(days=5), "active")
+    fm, _ = read_note(tmp_path / "Habits" / "an access.md")
+    assert (fm["seen_count"], fm["status"]) == (1, "beaten")
+    fm, _ = read_note(tmp_path / "Habits" / "never seen.md")
+    assert (fm["seen_count"], fm["status"]) == (0, "beaten")
+
+
+def test_recompute_reactivates_a_beaten_habit_seen_again(tmp_path):
+    h.ensure_habit_note(tmp_path, "explain me", right="r", why="w", seen=TODAY)
+    h._set_status(tmp_path, "explain me", "beaten")
+    _daily(tmp_path, TODAY, habits_seen=["explain me"])
+    h.recompute_habits(tmp_path, TODAY)
+    fm, _ = read_note(tmp_path / "Habits" / "explain me.md")
+    assert fm["status"] == "active" and fm["last_seen"] == TODAY
