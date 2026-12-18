@@ -7,7 +7,7 @@ from english_coach.config import Config
 from english_coach.filtering import filter_prompts
 from english_coach.window import compute_window, note_basename
 from english_coach.state import read_watermark, write_watermark
-from english_coach import constructions, vault
+from english_coach import constructions, habits, vault
 
 
 def run(config: Config, source, analyzer, now_utc: datetime,
@@ -36,11 +36,13 @@ def run(config: Config, source, analyzer, now_utc: datetime,
     if stats is not None:
         print(stats.summary())
     label = note_basename(window.days)
+    today = window.days[-1]
 
     if not prompts:
         vault.write_quiet_note(config.vault_path, window)
         vault.recompute_reuse(config.vault_path, config.adopted_threshold,
                               config.construction_adopted_threshold)
+        _soft("Habit status", habits.recompute_habits, None, config.vault_path, today)
         _run_curator(curator, "phrase")
         _run_curator(construction_curator, "construction")
         vault.write_dashboard(config.vault_path)
@@ -52,11 +54,18 @@ def run(config: Config, source, analyzer, now_utc: datetime,
     phrasebook = vault.read_phrasebook(config.vault_path)
     known_patterns = vault.read_known_patterns(config.vault_path)
     cons = constructions.read_constructions(config.vault_path)
-    analysis = analyzer.analyze(prompts, phrasebook, known_patterns, cons)
-    vault.write_daily_note(config.vault_path, window, len(prompts), analysis)
+    known_habits = _soft("Reading habits", habits.read_habits, [], config.vault_path)
+    recent_focus, recent_moves = _soft("Reading history", habits.recent_history, ([], []),
+                                       config.vault_path, today)
+    analysis = analyzer.analyze(prompts, phrasebook, known_patterns, cons, habits=known_habits,
+                                recent_focus=recent_focus, recent_moves=recent_moves)
+    digest = _soft("Classifying habits", habits.classify_habits, None, config.vault_path,
+                   analysis.habits, today)
+    vault.write_daily_note(config.vault_path, window, len(prompts), analysis, digest)
     vault.apply_analysis_notes(config.vault_path, analysis, introduced=window.days[-1], day_label=label)
     vault.recompute_reuse(config.vault_path, config.adopted_threshold,
                           config.construction_adopted_threshold)
+    _soft("Habit status", habits.recompute_habits, None, config.vault_path, today)
     _run_curator(curator, "phrase")
     _run_curator(construction_curator, "construction")
     vault.write_dashboard(config.vault_path)
@@ -69,6 +78,15 @@ def run(config: Config, source, analyzer, now_utc: datetime,
         write_watermark(config.vault_path, window.end_utc)
     print(f"Wrote report for {label} ({len(prompts)} prompts).")
     return f"wrote:{label}"
+
+
+def _soft(what: str, fn, default, *args):
+    """Fail-soft: habit features must never break the daily note or the watermark."""
+    try:
+        return fn(*args)
+    except Exception as exc:
+        print(f"{what} failed (skipped): {exc}", file=sys.stderr)
+        return default
 
 
 def _run_reformat(vault_path) -> None:

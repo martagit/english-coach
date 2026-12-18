@@ -472,7 +472,10 @@ def apply_analysis_notes(vault: Path, analysis: Analysis, introduced: _date, day
     from english_coach import constructions  # local: constructions imports this module
     constructions.apply_construction_notes(vault, analysis, introduced, day_label)
     from english_coach import habits  # local: habits imports this module
-    habits.apply_habit_notes(vault, analysis, introduced, day_label)
+    try:  # fail-soft: habit notes must not stop the rest of the run
+        habits.apply_habit_notes(vault, analysis, introduced, day_label)
+    except Exception as exc:
+        print(f"Habit notes failed (skipped): {exc}", file=sys.stderr)
 
 
 from english_coach.models import PhraseInfo
