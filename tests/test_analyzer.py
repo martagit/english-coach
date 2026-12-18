@@ -442,3 +442,85 @@ def test_resplit_prompt_lets_examples_stay_in_their_note():
     text = build_pattern_resplit_prompt([{"pattern": "Articles", "rule": "", "examples": []}])
     assert "the note's own name to keep it there" in text
     assert "never a target" not in text
+
+
+# --- habits and softer version ------------------------------------------------
+
+from english_coach.models import HabitInfo
+
+_HABITS = [HabitInfo("explain me", "explain it to me", "active"),
+           HabitInfo("how to … ? (direct question)", "How do I …?", "beaten")]
+
+
+def _habit(name, before="b", after="a", right="r", why="w"):
+    return {"habit": name, "right": right, "why": why, "before": before, "after": after}
+
+
+def test_schema_has_optional_habit_and_softer_keys():
+    schema = ANALYSIS_TOOL["input_schema"]
+    for key in ("habits", "softer"):
+        assert key in schema["properties"]
+        assert key not in schema["required"]
+        assert f'"{key}"' in _CLI_JSON_INSTRUCTION
+
+
+def test_prompt_lists_known_habits_history_and_rules():
+    text = build_analysis_prompt([UserPrompt("x", None)], [], habits=_HABITS,
+                                 recent_focus=["Articles", "Question formation"],
+                                 recent_moves=["hedge"])
+    assert "- explain me → explain it to me | active" in text
+    assert "- how to … ? (direct question) → How do I …? | beaten" in text
+    assert "AT MOST 2 new habits" in text
+    assert "Recent focus patterns" in text and "- Articles\n- Question formation" in text
+    assert "Softer-version moves used recently" in text and "- hedge" in text
+    for move in ("thing-not-person", "hedge", "question-not-demand"):
+        assert move in text
+    assert "plain instructions to Claude" in text
+    assert "own mistake" in text
+
+
+def test_prompt_without_habits_or_history_says_none_yet():
+    text = build_analysis_prompt([UserPrompt("x", None)], [])
+    assert "Known habits" in text
+    assert text.count("- (none yet)") >= 3
+
+
+def test_parse_without_habit_keys_gives_defaults():
+    a = parse_analysis(_payload())
+    assert a.habits == [] and a.softer is None
+
+
+def test_parse_habits_canonicalises_known_and_caps_new():
+    payload = _payload(habits=[
+        _habit("Explain me", before="explain me X", after="explain X to me"),
+        _habit("explain me", before="explain me Y", after="explain Y to me"),   # 2nd sighting: dropped
+        _habit("How to ... ? (direct question)", before="how to run it?", after="How do I run it?"),
+        _habit("new one"), _habit("new two"), _habit("new three"),
+        _habit("broken", before=""), {"habit": "x"}, "not a dict"])
+    a = parse_analysis(payload, known_habits=[i.habit for i in _HABITS], max_new_habits=2)
+    assert [x.habit for x in a.habits] == ["explain me", "how to … ? (direct question)",
+                                           "new one", "new two"]
+    assert a.habits[0].before == "explain me X"
+
+
+def test_parse_softer_accepts_one_valid_and_rejects_unknown_move():
+    ok = {"before": "you broke it", "after": "it looks broken", "move": "thing-not-person", "why": "w"}
+    assert parse_analysis(_payload(softer=ok)).softer.after == "it looks broken"
+    assert parse_analysis(_payload(softer=[ok, dict(ok, after="second")])).softer.after == "it looks broken"
+    assert parse_analysis(_payload(softer=dict(ok, move="be nicer"))).softer is None
+    assert parse_analysis(_payload(softer=dict(ok, after=""))).softer is None
+
+
+def test_cli_analyzer_passes_habits_and_history():
+    seen = {}
+
+    def runner(prompt):
+        seen["prompt"] = prompt
+        return json.dumps(_payload(habits=[_habit("EXPLAIN ME")]))
+
+    a = ClaudeCliAnalyzer(_cfg(), runner=runner).analyze(
+        [UserPrompt("x", None)], [], (), (), habits=_HABITS, recent_focus=["Articles"],
+        recent_moves=["hedge"])
+    assert "- explain me → explain it to me | active" in seen["prompt"]
+    assert "- Articles" in seen["prompt"]
+    assert [x.habit for x in a.habits] == ["explain me"]
