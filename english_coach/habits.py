@@ -24,7 +24,7 @@ _NOTHING = "_(nothing yet)_"
 
 def habit_key(name: str) -> str:
     """Tolerant identity: the model may re-type '...' for '…', curly quotes, or capitals."""
-    return construction_key(name).lower()
+    return " ".join(construction_key(name).lower().split())
 
 
 def _path(vault, name: str) -> Path:
@@ -160,7 +160,8 @@ def _sightings(vault) -> dict[str, list[_date]]:
     """habit_key -> sorted dates of daily notes that list it under `habits_seen`."""
     out: dict[str, list[_date]] = {}
     for to, fm, _ in _dailies(vault):
-        for name in fm.get("habits_seen") or []:
+        seen = fm.get("habits_seen") or []
+        for name in seen if isinstance(seen, list) else []:
             out.setdefault(habit_key(str(name)), []).append(to)
     return out
 
@@ -178,29 +179,41 @@ def _set_status(vault, name: str, status: str) -> None:
 
 
 def classify_habits(vault, habits, today) -> HabitDigest:
-    """Relate today's habits to the vault, before today's notes are applied."""
-    notes = {}
+    """Relate today's habits to the daily-note history strictly before `today`.
+
+    Uses only `habits_seen` history, never the notes' stored status, so re-processing a
+    day (--include-today, --from/--to) gives the same labels every time. A habit is
+    beaten-and-celebrated when its 30-day mark falls after the previous non-quiet daily
+    note and on or before today, so a mark that lands on a quiet day is still shown."""
+    dailies = [(to, fm) for to, fm, _ in _dailies(vault) if to < today]
+    prior: dict[str, list[_date]] = {}
+    names: dict[str, str] = {}
+    for to, fm in dailies:
+        seen = fm.get("habits_seen") or []
+        for n in seen if isinstance(seen, list) else []:
+            k = habit_key(str(n))
+            prior.setdefault(k, []).append(to)
+            names.setdefault(k, str(n))
     for note in _notes(vault):
         fm, _ = read_note(note)
-        notes[habit_key(str(fm.get("habit", note.stem)))] = fm
-    sightings = _sightings(vault)
+        names[habit_key(str(fm.get("habit", note.stem)))] = str(fm.get("habit", note.stem))
+    working = [to for to, fm in dailies if fm.get("prompt_count", 1) != 0]
+    prev_working = max(working, default=None)
     today_keys = {habit_key(x.habit) for x in habits}
     digest = HabitDigest()
     for x in habits:
-        fm = notes.get(habit_key(x.habit))
-        if fm is None:
+        dates = prior.get(habit_key(x.habit), [])
+        if not dates:
             digest.new.append(x)
-        elif fm.get("status") == "beaten":
-            digest.came_back.append((x, _as_date(fm.get("last_seen"))))
+        elif (today - dates[-1]).days >= BEATEN_AFTER_DAYS:
+            digest.came_back.append((x, dates[-1]))
         else:
-            week = [d for d in sightings.get(habit_key(x.habit), [])
-                    if today - timedelta(days=HISTORY_DAYS) <= d < today]
+            week = [d for d in dates if today - timedelta(days=HISTORY_DAYS) <= d]
             digest.still.append((x, len(week) + 1))
-    for key, fm in notes.items():
-        last = _as_date(fm.get("last_seen"))
-        if (key not in today_keys and fm.get("status") != "beaten" and last is not None
-                and (today - last).days >= BEATEN_AFTER_DAYS):
-            digest.beaten.append(str(fm.get("habit")))
+    for k, dates in prior.items():
+        mark = dates[-1] + timedelta(days=BEATEN_AFTER_DAYS)
+        if k not in today_keys and mark <= today and (prev_working is None or mark > prev_working):
+            digest.beaten.append(names[k])
     return digest
 
 
@@ -208,6 +221,8 @@ def recompute_habits(vault, today) -> None:
     """seen_count, first_seen, last_seen and status from the daily notes' `habits_seen`.
     Beaten = not seen for BEATEN_AFTER_DAYS days, counted from the run date `today`."""
     sightings = _sightings(vault)
+    # A re-run of a past range must not judge staleness from that old date.
+    today = max([today, *(to for to, _, _ in _dailies(vault))])
     for note in _notes(vault):
         fm, body = read_note(note)
         dates = sightings.get(habit_key(str(fm.get("habit", note.stem))), [])

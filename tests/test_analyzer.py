@@ -524,3 +524,8 @@ def test_cli_analyzer_passes_habits_and_history():
     assert "- explain me → explain it to me | active" in seen["prompt"]
     assert "- Articles" in seen["prompt"]
     assert [x.habit for x in a.habits] == ["explain me"]
+
+
+def test_cli_template_does_not_show_moves_as_one_pipe_joined_value():
+    assert "thing-not-person|hedge" not in _CLI_JSON_INSTRUCTION
+    assert '"move":"thing-not-person"' in _CLI_JSON_INSTRUCTION

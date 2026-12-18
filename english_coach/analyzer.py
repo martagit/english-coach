@@ -335,8 +335,8 @@ _CLI_JSON_INSTRUCTION = (
     '"missed_constructions":[{"construction":"...","before":"...","after":"..."}],'
     '"new_constructions":[{"construction":"...","rule":"...","example":"..."}],'
     '"habits":[{"habit":"...","right":"...","why":"...","before":"...","after":"..."}],'
-    '"softer":{"before":"...","after":"...","move":"thing-not-person|hedge|question-not-demand",'
-    '"why":"..."}}'
+    '"softer":{"before":"...","after":"...","move":"thing-not-person","why":"..."}}'
+    "\n'move' is exactly one of: thing-not-person, hedge, question-not-demand."
 )
 
 

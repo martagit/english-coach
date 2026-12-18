@@ -150,3 +150,50 @@ def test_recompute_reactivates_a_beaten_habit_seen_again(tmp_path):
     h.recompute_habits(tmp_path, TODAY)
     fm, _ = read_note(tmp_path / "Habits" / "explain me.md")
     assert fm["status"] == "active" and fm["last_seen"] == TODAY
+
+
+# --- review fixes -----------------------------------------------------------------
+
+def test_habit_key_collapses_spacing_left_by_removed_question_mark():
+    assert h.habit_key("how to … ? (direct question)") == h.habit_key("how to ...? (direct question)")
+
+
+def _simulate_run(vault, habits_today, day):
+    from english_coach.models import Analysis
+    a = Analysis(wins=[], focus_pattern=None, recurring=[], new_phrases=[], reused_phrases=[],
+                 snapshot=[], habits=habits_today)
+    h.apply_habit_notes(vault, a, day, day.isoformat())
+    _daily(vault, day, prompt_count=5, habits_seen=[x.habit for x in habits_today])
+    h.recompute_habits(vault, day)
+
+
+def test_classify_is_stable_when_the_same_day_is_reprocessed(tmp_path):
+    old = TODAY - timedelta(days=40)
+    _simulate_run(tmp_path, [_h("how to … ?")], old)
+    _daily(tmp_path, TODAY - timedelta(days=1), prompt_count=5)
+    today = [_h("how to … ?"), _h("ask to + verb")]
+    first = h.classify_habits(tmp_path, today, TODAY)
+    _simulate_run(tmp_path, today, TODAY)            # e.g. --include-today, then the scheduled run
+    second = h.classify_habits(tmp_path, today, TODAY)
+    assert first == second
+    assert [x.habit for x in second.new] == ["ask to + verb"]
+    assert [(x.habit, d) for x, d in second.came_back] == [("how to … ?", old)]
+
+
+def test_beaten_crossing_on_a_quiet_day_is_celebrated_on_the_next_working_day(tmp_path):
+    _simulate_run(tmp_path, [_h("explain me")], TODAY - timedelta(days=32))  # 30 days → crossing at -2
+    _daily(tmp_path, TODAY - timedelta(days=3), prompt_count=5)
+    _daily(tmp_path, TODAY - timedelta(days=2), prompt_count=0)   # quiet: the status flips here
+    h.recompute_habits(tmp_path, TODAY - timedelta(days=2))
+    _daily(tmp_path, TODAY - timedelta(days=1), prompt_count=0)
+    assert h.classify_habits(tmp_path, [], TODAY).beaten == ["explain me"]
+    _daily(tmp_path, TODAY, prompt_count=5)
+    assert h.classify_habits(tmp_path, [], TODAY + timedelta(days=1)).beaten == []
+
+
+def test_rerunning_a_past_day_does_not_reactivate_a_beaten_habit(tmp_path):
+    _simulate_run(tmp_path, [_h("explain me")], TODAY - timedelta(days=40))
+    _daily(tmp_path, TODAY - timedelta(days=1), prompt_count=5)
+    h.recompute_habits(tmp_path, TODAY - timedelta(days=35))     # --from/--to on an old date
+    fm, _ = read_note(tmp_path / "Habits" / "explain me.md")
+    assert fm["status"] == "beaten"
