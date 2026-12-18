@@ -153,3 +153,98 @@ def test_reformat_daily_body_leaves_tables_in_other_sections():
     from english_coach.vault import reformat_daily_body
     body = "## My notes\n| before | after |\n| --- | --- |\n| my | own table |"
     assert reformat_daily_body(body) == body
+
+
+# --- habits and softer version ---------------------------------------------------
+
+from english_coach.models import Habit, HabitDigest, Softer
+from english_coach.vault import write_dashboard
+
+_ASK = Habit("ask to + verb", "ask it to + verb", "'Ask' needs a person or thing before 'to'.",
+             "ask to review the PR", "ask it to review the PR")
+_HOW = Habit("how to … ? (direct question)", "How do I …?", "", "how to fix it?", "How do I fix it?")
+_EXP = Habit("explain me", "explain it to me", "", "explain me the flow", "explain the flow to me")
+_SOFT = Softer("you overcomplicated the guard", "The guard feels a bit overcomplicated.",
+               "thing-not-person", "Talk about the code, not the person.")
+
+
+def _with_habits(softer=_SOFT):
+    a = _analysis()
+    return Analysis(**{**a.__dict__, "habits": [_ASK, _HOW, _EXP], "softer": softer})
+
+
+_DIGEST = HabitDigest(new=[_ASK], came_back=[(_HOW, date(2026, 11, 8))], still=[(_EXP, 3)],
+                      beaten=["possibility to", "an access"])
+
+
+def test_daily_sections_start_with_habits_then_softer_then_wins():
+    body = render_daily_body(_with_habits(), _DIGEST)
+    order = [body.index(s) for s in ("## Habits", "## Softer version", "## Wins", "## Focus pattern",
+                                     "## Recurring patterns", "## New phrases", "## Snapshot")]
+    assert order == sorted(order)
+    assert body.startswith("## Habits")
+
+
+def test_habits_section_shows_new_came_back_still_and_beaten():
+    body = render_daily_body(_with_habits(), _DIGEST)
+    habits = body.split("## Habits", 1)[1].split("## Softer version", 1)[0]
+    assert f"- **New:** [[ask to + verb]] — {render_fix(_ASK.before, _ASK.after)}" in habits
+    assert "'Ask' needs a person or thing before 'to'." in habits
+    assert f"- **Came back:** [[{note_name(_HOW.habit)}]]" in habits  # links match the note's file name
+    assert "last seen 2026-11-08" in habits
+    assert "- **Still here:** [[explain me]]" in habits and "3× in the last 7 days" in habits
+    assert "- **Beaten:** [[possibility to]], [[an access]] — not seen for 30 days" in habits
+
+
+def test_softer_section_shows_rewrite_and_move():
+    body = render_daily_body(_with_habits(), _DIGEST)
+    softer = body.split("## Softer version", 1)[1].split("## Wins", 1)[0]
+    assert '"you overcomplicated the guard"' in softer
+    assert "**The guard feels a bit overcomplicated.**" in softer
+    assert "Talk about the thing, not the person" in softer
+    assert "Talk about the code, not the person." in softer
+
+
+def test_empty_habits_and_softer_say_none():
+    body = render_daily_body(_analysis())
+    assert "## Habits\n(none this time)" in body
+    assert "## Softer version\n(none this time)" in body
+
+
+def test_habits_without_digest_are_listed_plainly():
+    body = render_daily_body(_with_habits(softer=None))
+    assert "- [[ask to + verb]] — " in body and "- [[explain me]] — " in body
+
+
+def test_daily_frontmatter_records_habits_softer_and_focus(tmp_path):
+    w = Window(start_utc=datetime(2026, 7, 5, tzinfo=timezone.utc),
+               end_utc=datetime(2026, 7, 6, tzinfo=timezone.utc), days=[date(2026, 7, 5)])
+    fm, body = read_note(write_daily_note(tmp_path, w, 1, _with_habits(), _DIGEST))
+    assert fm["habits_seen"] == ["ask to + verb", "how to … ? (direct question)", "explain me"]
+    assert fm["softer_move"] == "thing-not-person"
+    assert fm["focus"] == "Articles"
+    assert body.startswith("## Habits")
+
+
+def test_daily_frontmatter_without_habits(tmp_path):
+    w = Window(start_utc=datetime(2026, 7, 5, tzinfo=timezone.utc),
+               end_utc=datetime(2026, 7, 6, tzinfo=timezone.utc), days=[date(2026, 7, 5)])
+    a = _analysis()
+    fm, _ = read_note(write_daily_note(tmp_path, w, 1, Analysis(**{**a.__dict__, "focus_pattern": None})))
+    assert fm["habits_seen"] == [] and fm["softer_move"] is None and fm["focus"] is None
+
+
+def test_dashboard_has_habit_tables(tmp_path):
+    text = write_dashboard(tmp_path).read_text(encoding="utf-8")
+    assert "## Habits — active" in text and "## Habits — beaten" in text
+    assert 'FROM "Habits"' in text
+    assert text.index("## Habits — active") < text.index("## Currently practicing")
+
+
+def test_apply_analysis_notes_creates_habit_notes_with_evidence(tmp_path):
+    from english_coach.vault import apply_analysis_notes
+    apply_analysis_notes(tmp_path, _with_habits(), introduced=date(2026, 7, 5), day_label="2026-07-05")
+    fm, body = read_note(tmp_path / "Habits" / "ask to + verb.md")
+    assert fm["right"] == "ask it to + verb" and fm["first_seen"] == date(2026, 7, 5)
+    assert "'Ask' needs a person or thing before 'to'." in body
+    assert "· _07-05_" in body.split("## Seen", 1)[1]

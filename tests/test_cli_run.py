@@ -19,7 +19,8 @@ class FakeSource:
 
 
 class FakeAnalyzer:
-    def analyze(self, prompts, phrasebook, known_patterns=(), constructions=()):
+    def analyze(self, prompts, phrasebook, known_patterns=(), constructions=(), **history):
+        self.history = history
         return Analysis(wins=[], focus_pattern=None, recurring=[], new_phrases=[],
                         reused_phrases=[], snapshot=["ok"])
 

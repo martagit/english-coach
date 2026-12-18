@@ -46,3 +46,32 @@ def test_construction_dataclasses():
     assert MissedConstruction("be supposed to", "b", "a").after == "a"
     assert NewConstruction("unless", "rule", "ex").rule == "rule"
     assert ConstructionInfo("unless", "active", 2).rule == ""
+
+
+def test_habit_and_softer_hold_their_fields():
+    from english_coach.models import Habit, Softer
+    h = Habit(habit="explain me", right="explain it to me", why="Explain needs 'to'.",
+              before="explain me the flow", after="explain the flow to me")
+    s = Softer(before="you broke it", after="it looks broken", move="thing-not-person",
+               why="Talk about the thing.")
+    assert (h.habit, h.right, h.before, h.after) == (
+        "explain me", "explain it to me", "explain me the flow", "explain the flow to me")
+    assert s.move == "thing-not-person"
+
+
+def test_analysis_habit_fields_default_empty():
+    a = Analysis(wins=[], focus_pattern=None, recurring=[], new_phrases=[],
+                 reused_phrases=[], snapshot=[])
+    assert a.habits == []
+    assert a.softer is None
+
+
+def test_habit_info_and_digest():
+    from english_coach.models import Habit, HabitDigest, HabitInfo
+    info = HabitInfo(habit="explain me", right="explain it to me", status="active")
+    h = Habit("explain me", "explain it to me", "", "a", "b")
+    d = HabitDigest(new=[h], came_back=[(h, date(2026, 11, 1))], still=[(h, 3)],
+                    beaten=["an access"])
+    assert info.status == "active"
+    assert d.beaten == ["an access"] and d.still[0][1] == 3
+    assert HabitDigest().new == [] and HabitDigest().beaten == []

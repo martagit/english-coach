@@ -52,6 +52,18 @@ keeps three active at a time, notes when you use one correctly, and shows a few 
 sentences rewritten with it under **Try this construction** in the daily note. A construction
 counts as adopted after you've used it on five different days.
 
+**Habits** are specific wrong forms you keep producing, such as "explain me" or "how to fix it?"
+as a direct question. Each one gets its own note in `Habits/`, named by the wrong form, with
+the correct form, a one-line reason and every sentence where it showed up. The daily note
+opens with them: **New**, **Came back** (a beaten habit returned), **Still here** (with how
+often in the last week), and **Beaten** (not seen for 30 days). The coach also stops repeating
+the focus pattern it taught in the last seven days.
+
+Below the habits, an optional **Softer version** rewrites at most one blunt sentence you might
+say to a colleague (never plain instructions to Claude): talk about the thing rather than the
+person, sound less certain, or ask instead of telling. It's a suggestion, not a mistake, so it
+isn't counted.
+
 Each pattern note covers one rule ("Verb + preposition", "Articles"), and every correction
 shows as one sentence with the change marked: paste ~~to~~ **into the** team channel.
 

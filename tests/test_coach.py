@@ -27,7 +27,8 @@ class FakeAnalyzer:
         self._analysis = analysis
         self.called = False
 
-    def analyze(self, prompts, phrasebook, known_patterns=(), constructions=()):
+    def analyze(self, prompts, phrasebook, known_patterns=(), constructions=(), **history):
+        self.history = history
         self.called = True
         self.known_patterns = list(known_patterns)
         self.constructions = list(constructions)
@@ -201,3 +202,64 @@ def test_run_survives_reformat_failure(tmp_path, monkeypatch, capsys):
     assert run(_cfg(tmp_path), FakeSource(prompts), FakeAnalyzer(_empty_analysis()),
                now_utc=NOW) == "wrote:2026-07-05"
     assert "Reformat failed (skipped): locked" in capsys.readouterr().err
+
+
+# --- habits -----------------------------------------------------------------------
+
+from english_coach import habits
+from english_coach.frontmatter import read_note, write_note
+from english_coach.models import Habit, HabitInfo
+
+_ASK = Habit("ask to + verb", "ask it to + verb", "needs an object", "ask to review it",
+             "ask it to review it")
+
+
+def _habit_analysis():
+    a = _empty_analysis()
+    return Analysis(**{**a.__dict__, "habits": [_ASK]})
+
+
+def test_run_passes_habits_and_recent_history_to_analyzer(tmp_path):
+    habits.ensure_habit_note(tmp_path, "explain me", right="explain it to me", why="w",
+                             seen=date(2026, 7, 1))
+    write_note(tmp_path / "Daily" / "2026-07-04.md",
+               {"from": date(2026, 7, 4), "to": date(2026, 7, 4), "focus": "Articles",
+                "softer_move": "hedge"}, "x")
+    analyzer = FakeAnalyzer(_empty_analysis())
+    run(_cfg(tmp_path), FakeSource([_p("Why we need here the reference?")]), analyzer, now_utc=NOW)
+    assert analyzer.history["habits"] == [HabitInfo("explain me", "explain it to me", "active")]
+    assert analyzer.history["recent_focus"] == ["Articles"]
+    assert analyzer.history["recent_moves"] == ["hedge"]
+
+
+def test_run_writes_habit_note_and_new_label(tmp_path):
+    run(_cfg(tmp_path), FakeSource([_p("ask to review it")]), FakeAnalyzer(_habit_analysis()),
+        now_utc=NOW)
+    fm, body = read_note(tmp_path / "Daily" / "2026-07-05.md")
+    assert fm["habits_seen"] == ["ask to + verb"]
+    assert body.startswith("## Habits") and "**New:** [[ask to + verb]]" in body
+    hfm, _ = read_note(tmp_path / "Habits" / "ask to + verb.md")
+    assert (hfm["seen_count"], hfm["last_seen"], hfm["status"]) == (1, date(2026, 7, 5), "active")
+
+
+def test_quiet_day_still_updates_habit_status(tmp_path):
+    habits.ensure_habit_note(tmp_path, "explain me", right="r", why="w", seen=date(2026, 5, 1))
+    run(_cfg(tmp_path), FakeSource([_p("ok")]), FakeAnalyzer(_empty_analysis()), now_utc=NOW)
+    fm, _ = read_note(tmp_path / "Habits" / "explain me.md")
+    assert fm["status"] == "beaten"
+
+
+def test_run_survives_habit_failures(tmp_path, monkeypatch, capsys):
+    def boom(*a, **k):
+        raise RuntimeError("habit boom")
+    for name in ("read_habits", "recent_history", "classify_habits", "recompute_habits",
+                 "apply_habit_notes"):
+        monkeypatch.setattr(habits, name, boom)
+    analyzer = FakeAnalyzer(_habit_analysis())
+    status = run(_cfg(tmp_path), FakeSource([_p("ask to review it")]), analyzer, now_utc=NOW)
+    assert status == "wrote:2026-07-05"
+    assert analyzer.history["habits"] == [] and analyzer.history["recent_focus"] == []
+    _, body = read_note(tmp_path / "Daily" / "2026-07-05.md")
+    assert "[[ask to + verb]]" in body
+    assert read_watermark(tmp_path) is not None
+    assert "habit boom" in capsys.readouterr().err

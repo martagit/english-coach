@@ -13,10 +13,14 @@ from english_coach.coach_prompts import (  # noqa: F401  (COACH_PROMPT_PREFIXES 
 from english_coach.config import Config
 from english_coach.models import (
     Analysis, Win, BeforeAfter, FocusPattern, Recurring, NewPhrase, UserPrompt, PhraseInfo,
-    ConstructionInfo, MissedConstruction, NewConstruction,
+    ConstructionInfo, MissedConstruction, NewConstruction, Habit, Softer,
 )
 from english_coach.vault import construction_key
+from english_coach.habits import habit_key
 from english_coach.profile import Profile
+
+SOFTER_MOVES = ("thing-not-person", "hedge", "question-not-demand")
+MAX_NEW_HABITS = 2
 
 _BA = {"type": "object", "properties": {"before": {"type": "string"}, "after": {"type": "string"}},
        "required": ["before", "after"]}
@@ -53,6 +57,16 @@ ANALYSIS_TOOL = {
                 "construction": {"type": "string"}, "rule": {"type": "string"},
                 "example": {"type": "string"}},
                 "required": ["construction", "rule", "example"]}},
+            "habits": {"type": "array", "items": {"type": "object", "properties": {
+                "habit": {"type": "string"}, "right": {"type": "string"},
+                "why": {"type": "string"}, "before": {"type": "string"},
+                "after": {"type": "string"}},
+                "required": ["habit", "before", "after"]}},
+            "softer": {"type": ["object", "null"], "properties": {
+                "before": {"type": "string"}, "after": {"type": "string"},
+                "move": {"type": "string", "enum": list(SOFTER_MOVES)},
+                "why": {"type": "string"}},
+                "required": ["before", "after", "move"]},
         },
         "required": ["wins", "focus_pattern", "recurring", "new_phrases", "reused_phrases", "snapshot"],
     },
@@ -82,13 +96,18 @@ def system_prompt(profile: Profile) -> str:
 def build_analysis_prompt(prompts: list[UserPrompt], phrasebook: list[PhraseInfo],
                           max_new_phrases: int = 2, known_patterns=(),
                           profile: Profile = Profile(), constructions=(),
-                          max_new_constructions: int = 1) -> str:
+                          max_new_constructions: int = 1, habits=(), recent_focus=(),
+                          recent_moves=()) -> str:
     patterns = "\n".join(f"- {name}: {desc}" if desc else f"- {name}"
                          for name, desc in known_patterns) or "- (none yet)"
     book = "\n".join(f"- {p.phrase} (status: {p.status}, reuse_count: {p.reuse_count})"
                      for p in phrasebook) or "- (empty)"
     cons = "\n".join(f"- {c.construction} | {c.status} | {c.rule or '-'}"
                      for c in constructions) or "- (none yet)"
+    known_habits = "\n".join(f"- {h.habit} → {h.right or '-'} | {h.status}"
+                              for h in habits) or "- (none yet)"
+    focus = "\n".join(f"- {f}" for f in recent_focus) or "- (none yet)"
+    moves = "\n".join(f"- {m}" for m in recent_moves) or "- (none yet)"
     joined = "\n\n".join(f"[{i + 1}] {p.text}" for i, p in enumerate(prompts))
     return (
         f"{system_prompt(profile)}\n\n"
@@ -99,6 +118,14 @@ def build_analysis_prompt(prompts: list[UserPrompt], phrasebook: list[PhraseInfo
         "Grammar constructions the learner is practicing (name | status | rule) — everyday "
         "native structures they rarely use; these are upgrades, not mistakes:\n"
         f"{cons}\n\n"
+        "Known habits (wrong form → correct form | status) — specific wrong forms this learner "
+        "keeps producing:\n"
+        f"{known_habits}\n\n"
+        "Recent focus patterns (last 7 days) — do not pick these as focus_pattern again unless "
+        "nothing else is worth teaching:\n"
+        f"{focus}\n\n"
+        "Softer-version moves used recently — prefer a different move:\n"
+        f"{moves}\n\n"
         "The user's prompts for the period:\n"
         f"{joined}\n\n"
         "Analyze and call report_analysis. reused_phrases must be a subset of the phrasebook "
@@ -124,7 +151,27 @@ def build_analysis_prompt(prompts: list[UserPrompt], phrasebook: list[PhraseInfo
         "construction the learner's prompts show they avoid — not vocabulary and not a mistake "
         "(those are patterns), and never a variant of a construction, phrase or pattern listed "
         "above. 'rule' is 1-2 plain sentences; 'example' is one of the learner's sentences "
-        "rewritten with it. An empty list is fine."
+        "rewritten with it. An empty list is fine.\n"
+        "habits: specific word- or phrase-level wrong forms the learner produced that one fixed "
+        "correction always repairs, typically transferred from their native language (e.g. "
+        "'how to + verb?' as a direct question, 'explain me', 'ask to + verb' with no object). "
+        "Not typos, not one-off vocabulary slips, not broad rules such as articles in general. "
+        "Name each habit by its short wrong form with a placeholder where needed (e.g. "
+        "'how to … ? (direct question)'); this naming is exempt from the pattern naming rule. "
+        "For a known habit above, copy its name verbatim and give one example ('before' "
+        f"verbatim, 'after' fixed). Report AT MOST {MAX_NEW_HABITS} new habits (not in the "
+        "list), each with 'right' (the correct form) and 'why' (one plain sentence). An example "
+        "reported as a habit is not also listed under recurring. An empty list is fine.\n"
+        "softer: at most ONE, often none. Pick a sentence the learner might say to a colleague "
+        "(an opinion, disagreement, reporting a problem, review feedback) that sounds blunt, "
+        "and rewrite it more naturally with one move: 'thing-not-person' (talk about the code "
+        "or the situation, not the person), 'hedge' (sound less certain), or "
+        "'question-not-demand' (turn a demand into a question). Never use plain instructions "
+        "to Claude ('fix it and push' is fine). Skip it if the sentence is already fine. When "
+        "the learner owns their own mistake, keep it owned ('I think I broke it' is natural); "
+        "only make it impersonal when the cause is unknown or it would point at someone. "
+        "Return null when there is nothing worth softening.\n"
+        "wins: never praise blunt criticism of a person as idiomatic."
     )
 
 
@@ -141,7 +188,8 @@ def _text(d: dict, key: str) -> str:
 
 
 def parse_analysis(payload: dict, max_new_phrases: int = 2, known_constructions=None,
-                   max_new_constructions: int = 1, active_constructions=None) -> Analysis:
+                   max_new_constructions: int = 1, active_constructions=None,
+                   known_habits=None, max_new_habits: int = MAX_NEW_HABITS) -> Analysis:
     fp_raw = payload.get("focus_pattern")
     fp = None
     if fp_raw:
@@ -176,6 +224,8 @@ def parse_analysis(payload: dict, max_new_phrases: int = 2, known_constructions=
         if name and rule and (known is None or construction_key(name) not in known):
             new_cons.append(NewConstruction(name, rule, example))
     return Analysis(
+        habits=_parse_habits(payload, known_habits or [], max_new_habits),
+        softer=_parse_softer(payload.get("softer")),
         wins=[Win(w["phrase"], w["quote"]) for w in payload.get("wins", [])],
         focus_pattern=fp,
         recurring=[Recurring(r["pattern"], r["before"], r["after"]) for r in payload.get("recurring", [])],
@@ -187,6 +237,39 @@ def parse_analysis(payload: dict, max_new_phrases: int = 2, known_constructions=
         missed_constructions=missed[:_MAX_MISSED],
         new_constructions=new_cons[:max_new_constructions],
     )
+
+
+def _parse_habits(payload: dict, known_names, max_new: int) -> list[Habit]:
+    """One sighting per habit; known names canonicalised; at most `max_new` new habits."""
+    known = {habit_key(n): n for n in known_names}
+    out: list[Habit] = []
+    seen: set[str] = set()
+    new_count = 0
+    for d in _dicts(payload, "habits"):
+        name, before, after = _text(d, "habit"), _text(d, "before"), _text(d, "after")
+        if not (name and before and after):
+            continue
+        k = habit_key(name)
+        if k in seen:
+            continue
+        if k not in known:
+            if new_count >= max_new:
+                continue
+            new_count += 1
+        seen.add(k)
+        out.append(Habit(known.get(k, name), _text(d, "right"), _text(d, "why"), before, after))
+    return out
+
+
+def _parse_softer(raw) -> Softer | None:
+    if isinstance(raw, list):
+        raw = next((x for x in raw if isinstance(x, dict)), None)
+    if not isinstance(raw, dict):
+        return None
+    before, after, move, why = (_text(raw, k) for k in ("before", "after", "move", "why"))
+    if not (before and after) or move not in SOFTER_MOVES:
+        return None
+    return Softer(before, after, move, why)
 
 
 def _practicing(constructions) -> list[ConstructionInfo]:
@@ -206,11 +289,13 @@ class ClaudeAnalyzer:
         self._client = client
 
     def analyze(self, prompts: list[UserPrompt], phrasebook: list[PhraseInfo],
-               known_patterns=(), constructions=()) -> Analysis:
+               known_patterns=(), constructions=(), habits=(), recent_focus=(),
+               recent_moves=()) -> Analysis:
         cons = _practicing(constructions)
         prompt = build_analysis_prompt(prompts, phrasebook, self._config.max_new_phrases,
                                        known_patterns, self._config.profile, cons,
-                                       self._config.max_new_constructions)
+                                       self._config.max_new_constructions, habits,
+                                       recent_focus, recent_moves)
         message = self._client.messages.create(
             model=self._config.model,
             max_tokens=_MAX_TOKENS,
@@ -222,7 +307,8 @@ class ClaudeAnalyzer:
             if getattr(block, "type", None) == "tool_use":
                 return parse_analysis(block.input, self._config.max_new_phrases,
                                       [c.construction for c in cons],
-                                      self._config.max_new_constructions, _active_names(cons))
+                                      self._config.max_new_constructions, _active_names(cons),
+                                      [h.habit for h in habits])
         raise RuntimeError("Claude did not return a tool_use block.")
 
 
@@ -234,8 +320,10 @@ class ClaudeAnalyzer:
 _CLI_JSON_INSTRUCTION = (
     "\n\nOutput ONLY a single JSON object and nothing else — no prose, no explanation, "
     "no markdown code fences. It must match exactly this shape (the first six keys are "
-    "required; construction_wins, missed_constructions and new_constructions are optional but "
-    "include them; use [] for empty arrays and null for focus_pattern if there is none):\n"
+    "required; construction_wins, missed_constructions, new_constructions, habits and softer "
+    "are optional but "
+    "include them; use [] for empty arrays and null for focus_pattern or softer if there is "
+    "none):\n"
     '{"wins":[{"phrase":"...","quote":"..."}],'
     '"focus_pattern":{"pattern":"...","explanation":"...",'
     '"examples":[{"before":"...","after":"..."}]},'
@@ -245,7 +333,10 @@ _CLI_JSON_INSTRUCTION = (
     '"snapshot":["..."],'
     '"construction_wins":[{"construction":"...","quote":"..."}],'
     '"missed_constructions":[{"construction":"...","before":"...","after":"..."}],'
-    '"new_constructions":[{"construction":"...","rule":"...","example":"..."}]}'
+    '"new_constructions":[{"construction":"...","rule":"...","example":"..."}],'
+    '"habits":[{"habit":"...","right":"...","why":"...","before":"...","after":"..."}],'
+    '"softer":{"before":"...","after":"...","move":"thing-not-person","why":"..."}}'
+    "\n'move' is exactly one of: thing-not-person, hedge, question-not-demand."
 )
 
 
@@ -334,11 +425,13 @@ class ClaudeCliAnalyzer:
         return run_claude_cli(prompt, model=self._model, timeout=self._timeout)
 
     def analyze(self, prompts: list[UserPrompt], phrasebook: list[PhraseInfo],
-               known_patterns=(), constructions=()) -> Analysis:
+               known_patterns=(), constructions=(), habits=(), recent_focus=(),
+               recent_moves=()) -> Analysis:
         cons = _practicing(constructions)
         prompt = (build_analysis_prompt(prompts, phrasebook, self._config.max_new_phrases,
                                         known_patterns, self._config.profile, cons,
-                                        self._config.max_new_constructions)
+                                        self._config.max_new_constructions, habits,
+                                        recent_focus, recent_moves)
                  + _CLI_JSON_INSTRUCTION)
         text = self._runner(prompt)
         try:
@@ -349,7 +442,7 @@ class ClaudeCliAnalyzer:
             payload = extract_json_object(text)
         return parse_analysis(payload, self._config.max_new_phrases,
                               [c.construction for c in cons], self._config.max_new_constructions,
-                              _active_names(cons))
+                              _active_names(cons), [h.habit for h in habits])
 
 
 # --- Phrase enrichment (definition + dev-context sample usage) --------------

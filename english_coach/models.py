@@ -69,6 +69,25 @@ class NewConstruction:
 
 
 @dataclass(frozen=True)
+class Habit:
+    """A habitual wrong form, named by the form itself (e.g. 'explain me')."""
+    habit: str
+    right: str
+    why: str
+    before: str
+    after: str
+
+
+@dataclass(frozen=True)
+class Softer:
+    """One optional rewrite of a blunt colleague-facing sentence (not a correction)."""
+    before: str
+    after: str
+    move: str
+    why: str
+
+
+@dataclass(frozen=True)
 class Analysis:
     wins: list[Win]
     focus_pattern: FocusPattern | None
@@ -79,6 +98,8 @@ class Analysis:
     construction_wins: list[Win] = field(default_factory=list)
     missed_constructions: list[MissedConstruction] = field(default_factory=list)
     new_constructions: list[NewConstruction] = field(default_factory=list)
+    habits: list[Habit] = field(default_factory=list)
+    softer: Softer | None = None
 
 
 @dataclass(frozen=True)
@@ -94,3 +115,21 @@ class ConstructionInfo:
     status: str
     reuse_count: int
     rule: str = ""
+
+
+@dataclass(frozen=True)
+class HabitInfo:
+    habit: str
+    right: str
+    status: str
+
+
+@dataclass(frozen=True)
+class HabitDigest:
+    """How today's habits relate to the vault: new, came back (with the date last seen
+    before today), still showing up (with times seen in the last 7 days), and the
+    names of habits that turn beaten today."""
+    new: list[Habit] = field(default_factory=list)
+    came_back: list[tuple[Habit, date | None]] = field(default_factory=list)
+    still: list[tuple[Habit, int]] = field(default_factory=list)
+    beaten: list[str] = field(default_factory=list)
